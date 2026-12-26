@@ -1,0 +1,125 @@
+"""PDF Invoice generation service using ReportLab."""
+
+from io import BytesIO
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
+
+from app.models.business import Business
+from app.models.order import Order
+
+
+def generate_invoice_pdf(business: Business, order: Order) -> bytes:
+    """Render a crisp, minimal monochrome PDF invoice for a business order."""
+    buffer = BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    width, height = A4
+
+    # Header
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(24 * mm, height - 26 * mm, business.name)
+
+    c.setFont("Helvetica", 9.5)
+    c.setFillColor(colors.HexColor("#52525B"))
+    c.drawString(24 * mm, height - 32 * mm, f"Category: {business.category}")
+    if business.phone:
+        c.drawString(24 * mm, height - 37 * mm, f"Phone: {business.phone}")
+    if business.address:
+        c.drawString(24 * mm, height - 42 * mm, f"Address: {business.address[:75]}")
+
+    # Invoice Meta (Right)
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica-Bold", 14)
+    c.drawRightString(width - 24 * mm, height - 26 * mm, "INVOICE")
+    c.setFont("Helvetica", 9.5)
+    c.setFillColor(colors.HexColor("#52525B"))
+    c.drawRightString(width - 24 * mm, height - 32 * mm, f"Order #: {order.order_number}")
+    c.drawRightString(
+        width - 24 * mm,
+        height - 37 * mm,
+        f"Date: {order.created_at.strftime('%Y-%m-%d %H:%M UTC')}",
+    )
+    c.drawRightString(width - 24 * mm, height - 42 * mm, f"Status: {order.status}")
+
+    # Divider
+    c.setStrokeColor(colors.HexColor("#E4E4E7"))
+    c.setLineWidth(0.8)
+    c.line(24 * mm, height - 49 * mm, width - 24 * mm, height - 49 * mm)
+
+    # Bill To
+    y = height - 58 * mm
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(24 * mm, y, "Bill & Deliver To")
+    c.setFont("Helvetica", 9.5)
+    c.setFillColor(colors.HexColor("#3F3F46"))
+    c.drawString(24 * mm, y - 5.5 * mm, order.customer_name or "Customer")
+    if order.customer_phone:
+        c.drawString(24 * mm, y - 10.5 * mm, f"Phone: {order.customer_phone}")
+    if order.delivery_address:
+        c.drawString(24 * mm, y - 15.5 * mm, f"Address: {order.delivery_address[:85]}")
+
+    # Payment Summary
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica-Bold", 10)
+    c.drawRightString(width - 24 * mm, y, "Payment")
+    c.setFont("Helvetica", 9.5)
+    c.setFillColor(colors.HexColor("#3F3F46"))
+    c.drawRightString(width - 24 * mm, y - 5.5 * mm, f"Method: {order.payment_method}")
+    c.drawRightString(width - 24 * mm, y - 10.5 * mm, f"State: {order.payment_status}")
+
+    # Table Header
+    table_y = y - 28 * mm
+    c.setFillColor(colors.HexColor("#F4F4F5"))
+    c.rect(24 * mm, table_y - 2 * mm, width - 48 * mm, 8 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#111827"))
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(26 * mm, table_y + 0.8 * mm, "Item & Variant")
+    c.drawRightString(125 * mm, table_y + 0.8 * mm, "Qty")
+    c.drawRightString(154 * mm, table_y + 0.8 * mm, f"Unit ({business.currency})")
+    c.drawRightString(width - 26 * mm, table_y + 0.8 * mm, f"Total ({business.currency})")
+
+    # Table Rows
+    row_y = table_y - 9 * mm
+    c.setFont("Helvetica", 9)
+    for item in order.items:
+        label = item.product_name_snapshot
+        if item.variant_label_snapshot:
+            label = f"{label} — {item.variant_label_snapshot}"
+        c.setFillColor(colors.HexColor("#18181B"))
+        c.drawString(26 * mm, row_y, label[:52])
+        c.drawRightString(125 * mm, row_y, str(item.quantity))
+        c.drawRightString(154 * mm, row_y, f"{item.unit_price_snapshot:,.2f}")
+        c.drawRightString(width - 26 * mm, row_y, f"{item.line_total:,.2f}")
+        c.setStrokeColor(colors.HexColor("#F4F4F5"))
+        c.line(24 * mm, row_y - 2.5 * mm, width - 24 * mm, row_y - 2.5 * mm)
+        row_y -= 8 * mm
+        if row_y < 40 * mm:
+            c.showPage()
+            row_y = height - 30 * mm
+
+    # Totals
+    totals_y = row_y - 6 * mm
+    c.setFont("Helvetica", 9.5)
+    c.setFillColor(colors.HexColor("#52525B"))
+    c.drawRightString(154 * mm, totals_y, "Subtotal:")
+    c.drawRightString(width - 26 * mm, totals_y, f"{business.currency} {order.subtotal:,.2f}")
+
+    c.drawRightString(154 * mm, totals_y - 6 * mm, "Delivery Fee:")
+    c.drawRightString(width - 26 * mm, totals_y - 6 * mm, f"{business.currency} {order.delivery_fee:,.2f}")
+
+    c.setFont("Helvetica-Bold", 11)
+    c.setFillColor(colors.HexColor("#111827"))
+    c.drawRightString(154 * mm, totals_y - 14 * mm, "Grand Total:")
+    c.drawRightString(width - 26 * mm, totals_y - 14 * mm, f"{business.currency} {order.total_amount:,.2f}")
+
+    # Footer
+    c.setFont("Helvetica", 8)
+    c.setFillColor(colors.HexColor("#71717A"))
+    c.drawString(24 * mm, 18 * mm, "Generated by BizFlow AI — Price snapshot locked at order creation.")
+
+    c.showPage()
+    c.save()
+    return buffer.getvalue()
